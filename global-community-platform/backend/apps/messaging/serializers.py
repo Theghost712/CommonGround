@@ -24,6 +24,38 @@ class ChatUserSerializer(serializers.ModelSerializer):
             return None
 
 
+def event_payload(event):
+    """A community event as shown inside a chat message."""
+    return {
+        "id": event.pk,
+        "title": event.title,
+        "starts_at": event.starts_at.isoformat(),
+        "location": event.location,
+        "community": event.community.name,
+        "cancelled": event.status == "cancelled",
+    }
+
+
+def poll_payload(message, viewer_id=None):
+    """A chat poll with live vote counts. `mine` marks the viewer's own votes."""
+    from django.core.exceptions import ObjectDoesNotExist
+
+    try:
+        poll = message.poll
+    except ObjectDoesNotExist:
+        return None
+    options = []
+    for option in poll.options.all():
+        voters = list(option.votes.all())  # prefetched by the message list
+        options.append({
+            "id": option.id,
+            "text": option.text,
+            "votes": len(voters),
+            "mine": viewer_id is not None and any(vote.user_id == viewer_id for vote in voters),
+        })
+    return {"id": poll.id, "question": poll.question, "allows_multiple": poll.allows_multiple, "options": options}
+
+
 class MessageSerializer(serializers.ModelSerializer):
     sender_username = serializers.CharField(source="sender.username", read_only=True)
     sender_display_name = serializers.SerializerMethodField()
@@ -35,6 +67,8 @@ class MessageSerializer(serializers.ModelSerializer):
     thumb_url = serializers.SerializerMethodField()
     opened_by = serializers.SerializerMethodField()
     shared_post = serializers.SerializerMethodField()
+    shared_event = serializers.SerializerMethodField()
+    poll = serializers.SerializerMethodField()
     preview = serializers.CharField(read_only=True)
 
     class Meta:
@@ -42,7 +76,9 @@ class MessageSerializer(serializers.ModelSerializer):
         fields = [
             "id", "conversation", "sender", "sender_username", "sender_display_name",
             "kind", "body", "preview", "media_url", "thumb_url", "width", "height", "duration_ms", "processing",
+            "file_name", "latitude", "longitude", "shared_event", "poll",
             "view_once", "opened_by", "shared_post", "expires_at",
+            "encrypted", "ciphertext", "key_epoch",
             "created_at", "edited_at", "is_edited", "is_deleted", "read_by", "read_count",
         ]
         read_only_fields = fields
@@ -77,6 +113,16 @@ class MessageSerializer(serializers.ModelSerializer):
                 thumb = ""
         return {"id": post.pk, "author": post.author.username, "title": post.title, "text": (post.body or "")[:200],
                 "thumb_url": thumb, "is_video": bool(first and (first.content_type or "").startswith("video/"))}
+
+    def get_shared_event(self, obj):
+        return event_payload(obj.shared_event) if obj.shared_event_id else None
+
+    def get_poll(self, obj):
+        if obj.encrypted:
+            return None  # encrypted polls are tallied on the phones
+        request = self.context.get("request")
+        viewer_id = request.user.id if request and request.user.is_authenticated else None
+        return poll_payload(obj, viewer_id)
 
     def get_sender_display_name(self, obj):
         return obj.sender.get_full_name().strip() or obj.sender.username

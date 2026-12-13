@@ -29,7 +29,10 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 
+import re
+
 from apps.common.media import MediaRejected, check_video, process_image, ranged_file_response
+from apps.common.scanning import UnsafeFile, scan_document
 
 from .models import Conversation, ConversationMember, Message, MessageOpen
 
@@ -40,6 +43,17 @@ MAX_VOICE_MS = 5 * 60 * 1000
 MAX_CHAT_VIDEO_BYTES = 50 * 1024 * 1024
 DISAPPEAR_CHOICES = {0: "off", 3600: "1 hour", 86400: "24 hours", 7 * 86400: "7 days"}
 VIEW_ONCE_KEEP = timedelta(minutes=5)  # let the last viewer finish loading before deleting
+MAX_CHAT_FILE_BYTES = 25 * 1024 * 1024
+# Programs, scripts and web pages: they run or render when opened, so they are never accepted.
+BLOCKED_FILE_EXTENSIONS = {"exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "sh", "jar", "apk", "app", "dmg",
+                           "js", "html", "htm", "svg", "php", "py", "pl", "dll"}
+
+
+def safe_file_name(name):
+    """A plain file name for storage and download: no folders, no odd characters."""
+    base = os.path.basename(str(name or "")).strip()
+    cleaned = re.sub(r"[^A-Za-z0-9._ -]", "_", base)[:120].strip(" .")
+    return cleaned or "file"
 _signer = signing.TimestampSigner(salt="chat-media")
 
 CONTENT_TYPES = {"webp": "image/webp", "jpg": "image/jpeg", "png": "image/png", "mp4": "video/mp4", "mov": "video/quicktime",
@@ -143,12 +157,15 @@ class ChatMediaUploadView(APIView):
         conversation = _member_conversation(request, pk)
         kind = str(request.data.get("kind", ""))
         if kind not in Message.MEDIA_KINDS:
-            raise ValidationError({"kind": "Choose a photo, video or voice message."})
+            raise ValidationError({"kind": "Choose a photo, video, voice message or file."})
+        if request.data.get("encrypted") in (True, "true", "1", 1):
+            return self._post_encrypted(request, conversation, kind)
         caption = str(request.data.get("caption", "")).strip()[:1000]
         view_once = str(request.data.get("view_once", "")).lower() in ("1", "true", "yes", "on") and kind in (Message.PHOTO, Message.VIDEO)
         upload = request.FILES.get("file")
         claimed = None
-        if upload is None and request.data.get("file_key"):
+        # Files are only sent as a direct upload (they are scanned on the way in).
+        if upload is None and request.data.get("file_key") and kind != Message.FILE:
             claimed = claim_upload(request.user, request.data.get("file_key"), f"chat-{kind}")
         if upload is None and claimed is None:
             raise ValidationError({"file": "Choose a file."})
@@ -169,6 +186,20 @@ class ChatMediaUploadView(APIView):
                 data, duration_ms = convert_voice(source.read())
                 message.media.save(f"{uuid.uuid4().hex}.m4a", ContentFile(data), save=False)
                 message.duration_ms = duration_ms
+            elif kind == Message.FILE:
+                if upload.size > MAX_CHAT_FILE_BYTES:
+                    raise MediaRejected(f"Files can be at most {MAX_CHAT_FILE_BYTES // (1024 * 1024)} MB.")
+                name = safe_file_name(upload.name)
+                extension = re.sub(r"[^a-z0-9]", "", name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+                if extension in BLOCKED_FILE_EXTENSIONS:
+                    raise MediaRejected("This type of file can't be shared in chat.")
+                data = upload.read()
+                try:
+                    scan_document(data, extension)
+                except UnsafeFile as error:
+                    raise MediaRejected(str(error))
+                message.file_name = name
+                message.media.save(f"{uuid.uuid4().hex}.{extension or 'bin'}", ContentFile(data), save=False)
             else:
                 if claimed is not None:
                     extension = check_video(claimed, claimed.size)
@@ -197,6 +228,33 @@ class ChatMediaUploadView(APIView):
             raise ValidationError({"file": str(error)})
         if claimed is not None and kind != Message.VIDEO:
             claimed.discard()  # the processed copy is stored
+        _, data = deliver(message)
+        return Response(data, status=status.HTTP_201_CREATED)
+
+
+    def _post_encrypted(self, request, conversation, kind):
+        """An encrypted photo, voice note, video or file. The server stores the sealed bytes as they are:
+        no re-encoding, no thumbnail and no malware scan, since it can't read them."""
+        from .views import check_encrypted_envelope
+
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise ValidationError({"file": "Choose a file."})
+        limits = {Message.VOICE: MAX_VOICE_BYTES, Message.VIDEO: MAX_CHAT_VIDEO_BYTES}
+        limit = limits.get(kind, MAX_CHAT_FILE_BYTES)
+        if upload.size > limit:
+            raise ValidationError({"file": f"This file can be at most {limit // (1024 * 1024)} MB."})
+        ciphertext = str(request.data.get("ciphertext", "")).strip()
+        if not ciphertext or len(ciphertext) > 8000:
+            raise ValidationError({"ciphertext": "Encrypted details are missing or too long."})
+        epoch = check_encrypted_envelope(conversation, request.data.get("key_epoch"))
+        view_once = str(request.data.get("view_once", "")).lower() in ("1", "true", "yes", "on") and kind in (Message.PHOTO, Message.VIDEO)
+
+        message = Message(conversation=conversation, sender=request.user, kind=kind, body="", view_once=view_once,
+                          expires_at=expiry_for(conversation), encrypted=True, ciphertext=ciphertext, key_epoch=epoch)
+        message.media.save(f"{uuid.uuid4().hex}.bin", upload, save=False)
+        with transaction.atomic():
+            message.save()
         _, data = deliver(message)
         return Response(data, status=status.HTTP_201_CREATED)
 
@@ -317,6 +375,10 @@ class ChatMediaView(APIView):
         response = ranged_file_response(request, field, CONTENT_TYPES.get(extension, "application/octet-stream"), cache_seconds=300 if mode == "once" else 3600)
         if response.status_code != 302:
             response["Cache-Control"] = "private, no-store" if mode == "once" else "private, max-age=3600"
+            if message.kind == Message.FILE and which == "media":
+                # Files always download under their own name and are never sniffed or rendered.
+                response["Content-Disposition"] = f'attachment; filename="{message.file_name or "file"}"'
+                response["X-Content-Type-Options"] = "nosniff"
         return response
 
 
