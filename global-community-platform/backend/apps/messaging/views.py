@@ -9,7 +9,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Conversation, ConversationMember, Message, MessageReadReceipt
+from .models import ChatKeyEnvelope, Conversation, ConversationMember, Message, MessageReadReceipt
 from .serializers import ChatUserSerializer, ConversationMemberSerializer, ConversationSerializer, MessageSerializer
 from .services import broadcast_membership_revoked, broadcast_message, broadcast_read, touch_conversation
 from apps.notifications.services import notify_chat_message
@@ -32,6 +32,30 @@ class ChatUserSearchView(APIView):
             | Q(last_name__icontains=query)
         ).order_by("username")[:15]
         return Response({"results": ChatUserSerializer(users, many=True).data})
+
+
+ENCRYPTED_KINDS = (Message.TEXT, Message.LOCATION, Message.EVENT, Message.POLL, Message.POST)
+
+
+def check_encrypted_envelope(conversation, raw_epoch):
+    """The key epoch of an encrypted message, which must already be distributed to this chat."""
+    try:
+        epoch = int(raw_epoch)
+    except (TypeError, ValueError):
+        raise ValidationError({"key_epoch": "A key epoch is required for encrypted messages."})
+    if epoch < 1 or not ChatKeyEnvelope.objects.filter(conversation=conversation, epoch=epoch).exists():
+        raise ValidationError({"key_epoch": "This chat has no key for that epoch yet."})
+    return epoch
+
+
+def validate_encrypted_text(conversation, data):
+    """Checks an encrypted message: a ciphertext, and a key epoch that has been distributed to this chat."""
+    ciphertext = str(data.get("ciphertext", "")).strip()
+    if not ciphertext or len(ciphertext) > 12000:
+        raise ValidationError({"ciphertext": "Encrypted message is missing or too long."})
+    if str(data.get("body", "")).strip():
+        raise ValidationError({"body": "Encrypted messages cannot include plain text."})
+    return ciphertext, check_encrypted_envelope(conversation, data.get("key_epoch"))
 
 
 class ConversationViewSet(viewsets.ModelViewSet):
@@ -127,24 +151,40 @@ class ConversationViewSet(viewsets.ModelViewSet):
         conversation = self.get_object()
         if request.method == "GET":
             queryset = (conversation.messages.filter(deleted_at__isnull=True).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
-                        .select_related("sender", "shared_post__author").prefetch_related("read_receipts__user", "opens"))
+                        .select_related("sender", "shared_post__author", "shared_event__community")
+                        .prefetch_related("read_receipts__user", "opens", "poll__options__votes"))
             # Return the most recent 100 messages in chronological order.
             messages = list(queryset.order_by("-created_at", "-id")[:100])
             messages.reverse()
-            return Response(MessageSerializer(messages, many=True).data)
+            return Response(MessageSerializer(messages, many=True, context={"request": request}).data)
 
-        body = str(request.data.get("body", "")).strip()
-        if not body:
-            raise ValidationError({"body": "Message cannot be empty."})
         from .services import direct_chat_blocked
+
+        encrypted = request.data.get("encrypted") in (True, "true", "1", 1)
+        ciphertext, key_epoch = "", None
+        kind = Message.TEXT
+        if encrypted:
+            # End-to-end encrypted message: the server only ever receives ciphertext.
+            body = ""
+            kind = str(request.data.get("kind", Message.TEXT))
+            if kind not in ENCRYPTED_KINDS:
+                raise ValidationError({"kind": "This kind of message can't be encrypted."})
+            ciphertext, key_epoch = validate_encrypted_text(conversation, request.data)
+        else:
+            body = str(request.data.get("body", "")).strip()
+            if not body:
+                raise ValidationError({"body": "Message cannot be empty."})
+            if len(body) > 4000:
+                raise ValidationError({"body": "Message cannot exceed 4000 characters."})
 
         if direct_chat_blocked(conversation.id, request.user):
             raise PermissionDenied("You can't message this account.")
-        if len(body) > 4000:
-            raise ValidationError({"body": "Message cannot exceed 4000 characters."})
         from .media import expiry_for
 
-        message = Message.objects.create(conversation=conversation, sender=request.user, body=body, expires_at=expiry_for(conversation))
+        message = Message.objects.create(
+            conversation=conversation, sender=request.user, kind=kind, body=body, expires_at=expiry_for(conversation),
+            encrypted=encrypted, ciphertext=ciphertext, key_epoch=key_epoch,
+        )
         MessageReadReceipt.objects.get_or_create(message=message, user=request.user)
         touch_conversation(conversation.id)
         message = Message.objects.select_related("sender", "conversation").get(pk=message.pk)

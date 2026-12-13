@@ -18,6 +18,7 @@ from apps.communities.views import CommunityViewSet
 from apps.discussions.polls import PollCreateView, PollVoteView
 from apps.discussions.posts import DiscussionImageView, DiscussionVideoView, PostCreateView, VideoPostCreateView
 from apps.discussions.views import CommentViewSet, DiscussionAttachmentDownloadView, DiscussionViewSet, HashtagDetailView, TrendingHashtagsView
+from apps.messaging import e2ee_views
 from apps.messaging.views import ChatUserSearchView, ConversationViewSet
 from apps.notifications.push import PushConfigView, PushSubscribeView, PushTestView, PushUnsubscribeView
 from apps.notifications.views import NotificationViewSet, NotificationPreferencesView
@@ -37,6 +38,7 @@ router.register("events", CommunityEventViewSet, basename="event")
 from apps.common.health import health
 from apps.common.jobs import tick_view
 from apps.messaging import media as chat_media
+from apps.messaging import attachments as chat_attachments
 from apps.discussions import feed
 from apps.common.search import SearchView
 from apps.accounts.google import AuthProvidersView, GoogleSignInView
@@ -50,7 +52,15 @@ urlpatterns = [
     path("api/v1/conversations/<int:pk>/media/", chat_media.ChatMediaUploadView.as_view(), name="chat_media_upload"),
     path("api/v1/conversations/<int:pk>/share-post/", chat_media.SharePostView.as_view(), name="chat_share_post"),
     path("api/v1/conversations/<int:pk>/disappearing/", chat_media.DisappearingView.as_view(), name="chat_disappearing"),
+    path("api/v1/conversations/<int:pk>/location/", chat_attachments.LocationView.as_view(), name="chat_location"),
+    path("api/v1/conversations/<int:pk>/share-event/", chat_attachments.ShareEventView.as_view(), name="chat_share_event"),
+    path("api/v1/conversations/<int:pk>/poll/", chat_attachments.PollCreateView.as_view(), name="chat_poll"),
+    path("api/v1/conversations/<int:pk>/messages/<int:message_id>/poll-vote/", chat_attachments.PollVoteView.as_view(), name="chat_poll_vote"),
     path("api/v1/conversations/<int:pk>/messages/<int:message_id>/open/", chat_media.OpenViewOnceView.as_view(), name="chat_open_once"),
+    path("api/v1/e2ee/devices/", e2ee_views.DeviceKeyView.as_view(), name="e2ee_devices"),
+    path("api/v1/e2ee/backup/", e2ee_views.KeyBackupView.as_view(), name="e2ee_backup"),
+    path("api/v1/conversations/<int:pk>/devices/", e2ee_views.ConversationDevicesView.as_view(), name="conversation_devices"),
+    path("api/v1/conversations/<int:pk>/keys/", e2ee_views.ConversationKeysView.as_view(), name="conversation_keys"),
     path("api/v1/conversations/<int:pk>/messages/<int:message_id>/", chat_media.DeleteMessageView.as_view(), name="chat_message_delete"),
     path("api/v1/chat-media/<int:message_id>/", chat_media.ChatMediaView.as_view(), name="chat_media"),
     path("api/v1/search/", SearchView.as_view(), name="search"),
