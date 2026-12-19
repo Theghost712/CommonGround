@@ -1,4 +1,3 @@
-import os
 import tempfile
 from datetime import datetime, timedelta, timezone as dt_timezone
 from io import BytesIO

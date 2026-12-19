@@ -5,7 +5,6 @@ from rest_framework.test import APITestCase
 
 from .models import Community, CommunityMembership
 from apps.discussions.models import Discussion
-from apps.events.models import CommunityEvent
 
 User = get_user_model()
 

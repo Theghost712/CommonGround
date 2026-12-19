@@ -15,7 +15,7 @@ from apps.notifications.models import Notification
 from apps.social.models import Follow, FollowRequest
 from apps.stories.models import Story
 
-from .models import Block, Mute, Report
+from .models import Mute, Report
 
 User = get_user_model()
 
