@@ -1,9 +1,16 @@
+import base64
+import json
+import os
+import urllib.error
+import urllib.request
 from collections import OrderedDict
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
 from django.db.models import F
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import permissions, status
@@ -20,7 +27,7 @@ from apps.social.serializers import PersonSerializer
 from apps.social.services import people_queryset, relationship_map
 
 from .access import can_view, check_media_token, visible_stories
-from .models import CloseFriend, Story, StoryHiddenFrom, StoryView
+from .models import CloseFriend, Story, StoryHiddenFrom, StoryReaction, StoryView
 from .serializers import StoryCreateSerializer, StorySerializer
 
 User = get_user_model()
@@ -65,6 +72,71 @@ class StoryTrayView(APIView):
         return Response(entries)
 
 
+def _reshare_default(user, requested):
+    """An explicit choice wins; otherwise the user's privacy default (on if they never set one)."""
+    if requested is not None:
+        return requested
+    from .models import StoryPreference
+
+    preference = StoryPreference.objects.filter(user=user).first()
+    return preference.allow_reshare if preference else True
+
+
+class StoryPreferenceView(APIView):
+    """GET/PUT /stories/preferences/ — the Status privacy defaults."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        return Response({"allow_reshare": _reshare_default(request.user, None)})
+
+    def put(self, request):
+        from .models import StoryPreference
+
+        value = request.data.get("allow_reshare")
+        if not isinstance(value, bool):
+            raise ValidationError({"allow_reshare": "Send true or false."})
+        StoryPreference.objects.update_or_create(user=request.user, defaults={"allow_reshare": value})
+        return Response({"allow_reshare": value})
+
+
+class StoryPrivacySummaryView(APIView):
+    """GET /stories/privacy/ — how many people each audience reaches, for the privacy screen."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        from apps.social.models import Follow
+
+        from .models import CloseFriend, StoryHiddenFrom
+
+        return Response({
+            "my_contacts": Follow.objects.filter(following=request.user).count(),
+            "except": StoryHiddenFrom.objects.filter(owner=request.user).count(),
+            "close_friends": CloseFriend.objects.filter(owner=request.user).count(),
+            "allow_reshare": _reshare_default(request.user, None),
+        })
+
+
+AUDIO_CONTENT_TYPES = {
+    "m4a": "audio/mp4", "aac": "audio/aac", "mp3": "audio/mpeg", "ogg": "audio/ogg",
+    "webm": "audio/webm", "wav": "audio/wav", "3gp": "audio/3gpp",
+}
+AUDIO_MAX_BYTES = 12 * 1024 * 1024
+REACTIONS = ["❤️", "😂", "😮", "😢", "👏", "🔥"]
+
+
+def check_audio(uploaded):
+    """Accept only known audio formats within the size limit; returns the extension."""
+    if uploaded.size > AUDIO_MAX_BYTES:
+        raise MediaRejected("Audio must be 12 MB or smaller. Choose a shorter clip.")
+    name = uploaded.name or ""
+    extension = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if extension not in AUDIO_CONTENT_TYPES:
+        raise MediaRejected("Use an audio file: m4a, aac, mp3, ogg, webm, wav or 3gp.")
+    return extension
+
+
 class StoryCreateView(APIView):
     permission_classes = [permissions.IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
@@ -77,7 +149,8 @@ class StoryCreateView(APIView):
         data = serializer.validated_data
         story = Story(
             author=request.user, media_type=data["media_type"], text=data["text"].strip(),
-            background=data["background"], alt_text=data["alt_text"].strip(), audience=data["audience"],
+            background=data["background"], alt_text=data["alt_text"].strip(), audience=data["audience"], title=data["title"].strip(),
+            font=data["font"], allow_reshare=_reshare_default(request.user, data["allow_reshare"]),
         )
         claimed = None
         if data.get("file_key") and not data.get("file") and story.media_type in (Story.IMAGE, Story.VIDEO):
@@ -105,6 +178,11 @@ class StoryCreateView(APIView):
                 if data.get("thumbnail"):
                     _, thumb, _ = process_image(data["thumbnail"])  # poster frame captured by the browser
                     story.thumbnail.save(thumb.name, thumb, save=False)
+            elif story.media_type == Story.AUDIO:
+                extension = check_audio(data["file"])
+                data["file"].name = f"voice.{extension}"
+                story.media.save(data["file"].name, data["file"], save=False)
+                story.duration_ms = data["duration_ms"]
             else:
                 story.duration_ms = min(15000, max(5000, len(story.text) * 60))
             story.save()
@@ -116,7 +194,110 @@ class StoryCreateView(APIView):
             raise ValidationError({"file": str(error)})
         if claimed is not None and story.media_type == Story.IMAGE:
             claimed.discard()  # the processed copy is stored; drop the original
+        if data["audience_user_ids"]:
+            from .models import StoryAudienceMember
+
+            users = User.objects.filter(pk__in=data["audience_user_ids"], is_active=True).exclude(pk=request.user.pk)
+            StoryAudienceMember.objects.bulk_create(
+                [StoryAudienceMember(story=story, user=user) for user in users], ignore_conflicts=True
+            )
         return Response(_serialize(request, [story])[0], status=status.HTTP_201_CREATED)
+
+
+class StoryReactionView(APIView):
+    """PUT /stories/<id>/react/ sets your reaction; DELETE removes it."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _story(self, request, pk):
+        story = get_object_or_404(Story.objects.select_related("author"), pk=pk)
+        if not can_view(request.user, story):
+            raise Http404
+        from apps.safety.services import is_blocked_between
+
+        if is_blocked_between(request.user, story.author):
+            raise Http404
+        return story
+
+    def put(self, request, pk):
+        story = self._story(request, pk)
+        if story.author_id == request.user.pk:
+            raise ValidationError({"emoji": "You can't react to your own status."})
+        emoji = str(request.data.get("emoji", "")).strip()
+        if emoji not in REACTIONS:
+            raise ValidationError({"emoji": "Choose one of the reactions."})
+        StoryReaction.objects.update_or_create(story=story, user=request.user, defaults={"emoji": emoji})
+        return Response({"my_reaction": emoji})
+
+    def delete(self, request, pk):
+        story = self._story(request, pk)
+        StoryReaction.objects.filter(story=story, user=request.user).delete()
+        return Response({"my_reaction": None})
+
+
+class StoryReshareView(APIView):
+    """POST /stories/<id>/reshare/ — share someone's status to your own contacts.
+
+    The media is copied into a new file, so deleting either status never removes the other's file."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [UserRateThrottle]
+
+    def post(self, request, pk):
+        story = get_object_or_404(Story.objects.select_related("author"), pk=pk)
+        if not can_view(request.user, story):
+            raise Http404
+        if story.author_id == request.user.pk:
+            raise ValidationError({"detail": "This is already your status."})
+        if not story.allow_reshare:
+            raise PermissionDenied("The person who shared this doesn't allow sharing it.")
+        copy = Story(
+            author=request.user, media_type=story.media_type, text=story.text, background=story.background,
+            font=story.font, alt_text=story.alt_text, title=story.title, duration_ms=story.duration_ms,
+            audience=Story.FOLLOWERS, allow_reshare=_reshare_default(request.user, None),
+        )
+        if story.media:
+            with story.media.open("rb") as source:
+                copy.media.save(os.path.basename(story.media.name), ContentFile(source.read()), save=False)
+        if story.thumbnail:
+            with story.thumbnail.open("rb") as source:
+                copy.thumbnail.save(os.path.basename(story.thumbnail.name), ContentFile(source.read()), save=False)
+        copy.save()
+        return Response(_serialize(request, [copy])[0], status=status.HTTP_201_CREATED)
+
+
+class StoryAiImageView(APIView):
+    """POST /stories/ai-image/ {prompt} — makes a picture with the image provider set in settings.
+
+    Returns PNG bytes; the app then shows them in the normal photo preview before posting."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [UserRateThrottle, ScopedRateThrottle]
+    throttle_scope = "uploads"
+
+    def post(self, request):
+        prompt = str(request.data.get("prompt", "")).strip()
+        if not 3 <= len(prompt) <= 500:
+            raise ValidationError({"prompt": "Describe the picture in 3 to 500 characters."})
+        url = getattr(settings, "STORY_AI_IMAGE_URL", "")
+        key = getattr(settings, "STORY_AI_IMAGE_API_KEY", "")
+        if not url or not key:
+            return Response({"detail": "AI pictures are not set up on this server yet."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        body = json.dumps({
+            "model": settings.STORY_AI_IMAGE_MODEL, "prompt": prompt, "n": 1,
+            "size": "1024x1792", "response_format": "b64_json",
+        }).encode()
+        provider_request = urllib.request.Request(
+            url, data=body, method="POST",
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(provider_request, timeout=90) as response:
+                payload = json.loads(response.read())
+            image = base64.b64decode(payload["data"][0]["b64_json"])
+        except (urllib.error.URLError, OSError, KeyError, IndexError, TypeError, ValueError):
+            return Response({"detail": "The picture could not be made. Try again."}, status=status.HTTP_502_BAD_GATEWAY)
+        return HttpResponse(image, content_type="image/png")
 
 
 class StoryDetailView(APIView):
@@ -159,6 +340,8 @@ class StoryMediaView(APIView):
             raise Http404
         if kind == "thumb" or story.media_type == Story.IMAGE:
             content_type = "image/webp"
+        elif story.media_type == Story.AUDIO:
+            content_type = AUDIO_CONTENT_TYPES.get(field.name.rsplit(".", 1)[-1], "audio/mp4")
         else:
             content_type = {"mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm"}.get(field.name.rsplit(".", 1)[-1], "video/mp4")
         return ranged_file_response(request, field, content_type)

@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from apps.social.models import Follow
 
-from .models import CloseFriend, Story, StoryHiddenFrom
+from .models import CloseFriend, Story, StoryAudienceMember, StoryHiddenFrom
 
 MEDIA_LINK_SECONDS = 60 * 60
 _signer = signing.TimestampSigner(salt="commonground.story-media")
@@ -19,10 +19,14 @@ def visible_stories(viewer):
     followed = Follow.objects.filter(follower=viewer).values("following_id")
     hidden_by = StoryHiddenFrom.objects.filter(hidden_user=viewer).values("owner_id")
     close_to = CloseFriend.objects.filter(friend=viewer).values("owner_id")
+    named = StoryAudienceMember.objects.filter(user=viewer).values("story_id")
     others = (
-        Q(author_id__in=followed)
-        & ~Q(author_id__in=hidden_by)
-        & (Q(audience=Story.FOLLOWERS) | Q(author_id__in=close_to))
+        ~Q(author_id__in=hidden_by)
+        & (
+            Q(author_id__in=followed) & (Q(audience=Story.FOLLOWERS) | Q(author_id__in=close_to))
+            | Q(author_id__in=followed, audience=Story.EXCEPT) & ~Q(pk__in=named)
+            | Q(audience=Story.ONLY) & Q(pk__in=named)
+        )
     )
     from apps.safety.services import blocked_user_ids
 
@@ -40,6 +44,11 @@ def highlight_audience_ok(viewer, story):
     if StoryHiddenFrom.objects.filter(owner_id=story.author_id, hidden_user=viewer).exists():
         return False
     if story.audience == Story.CLOSE_FRIENDS and not CloseFriend.objects.filter(owner_id=story.author_id, friend=viewer).exists():
+        return False
+    named = StoryAudienceMember.objects.filter(story=story, user=viewer).exists()
+    if story.audience == Story.EXCEPT and named:
+        return False
+    if story.audience == Story.ONLY and not named:
         return False
     is_private = getattr(getattr(story.author, "profile", None), "is_private", False)
     return not is_private or Follow.objects.filter(follower=viewer, following_id=story.author_id).exists()

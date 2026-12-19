@@ -214,6 +214,11 @@ else:
     MEDIA_REDIRECT_TO_STORAGE = False
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+
+# AI pictures for status stories: any OpenAI-compatible image endpoint. Empty = feature off.
+STORY_AI_IMAGE_URL = os.getenv("STORY_AI_IMAGE_URL", "").strip()
+STORY_AI_IMAGE_API_KEY = os.getenv("STORY_AI_IMAGE_API_KEY", "").strip()
+STORY_AI_IMAGE_MODEL = os.getenv("STORY_AI_IMAGE_MODEL", "dall-e-3").strip()
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 TEST_RUNNER = "config.test_runner.TempMediaTestRunner"
 
