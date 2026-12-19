@@ -3,7 +3,7 @@ from rest_framework import serializers
 from apps.social.serializers import PersonSerializer
 
 from .access import media_url
-from .models import Story
+from .models import Story, StoryReaction
 
 MAX_VIDEO_MS = 60_000
 
@@ -14,12 +14,14 @@ class StorySerializer(serializers.ModelSerializer):
     seen = serializers.SerializerMethodField()
     view_count = serializers.SerializerMethodField()
     is_own = serializers.SerializerMethodField()
+    my_reaction = serializers.SerializerMethodField()
 
     class Meta:
         model = Story
         fields = [
-            "id", "media_type", "media_url", "thumbnail_url", "text", "background", "alt_text",
-            "duration_ms", "audience", "processing", "created_at", "expires_at", "seen", "view_count", "is_own",
+            "id", "media_type", "media_url", "thumbnail_url", "text", "background", "alt_text", "title",
+            "duration_ms", "audience", "font", "allow_reshare", "processing", "created_at", "expires_at", "seen", "view_count",
+            "is_own", "my_reaction",
         ]
 
     def _viewer(self):
@@ -41,6 +43,11 @@ class StorySerializer(serializers.ModelSerializer):
     def get_is_own(self, story):
         return story.author_id == self._viewer().pk
 
+    def get_my_reaction(self, story):
+        if story.author_id == self._viewer().pk:
+            return None
+        return StoryReaction.objects.filter(story=story, user=self._viewer()).values_list("emoji", flat=True).first()
+
 
 class StoryCreateSerializer(serializers.Serializer):
     media_type = serializers.ChoiceField(choices=Story.MEDIA_TYPES)
@@ -50,14 +57,33 @@ class StoryCreateSerializer(serializers.Serializer):
     thumbnail = serializers.FileField(required=False)
     text = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
     background = serializers.ChoiceField(choices=[(b, b) for b in Story.BACKGROUNDS], required=False, default="violet")
+    font = serializers.ChoiceField(choices=[(f, f) for f in Story.FONTS], required=False, default="sans")
+    # Omitted: use the user's Status privacy default.
+    allow_reshare = serializers.BooleanField(required=False, allow_null=True, default=None)
     alt_text = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
+    title = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
     duration_ms = serializers.IntegerField(required=False, min_value=1000, max_value=MAX_VIDEO_MS, default=5000)
     audience = serializers.ChoiceField(choices=Story.AUDIENCES, required=False, default=Story.FOLLOWERS)
+    # Comma-separated user ids: excluded people for "except", the only viewers for "only".
+    audience_user_ids = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_audience_user_ids(self, value):
+        try:
+            ids = sorted({int(part) for part in value.split(",") if part.strip()})
+        except ValueError:
+            raise serializers.ValidationError("Choose people by id.")
+        return ids
 
     def validate(self, attrs):
+        if attrs["audience"] == Story.ONLY and not attrs["audience_user_ids"]:
+            raise serializers.ValidationError({"audience_user_ids": "Choose at least one person."})
+        if attrs["audience"] not in (Story.EXCEPT, Story.ONLY):
+            attrs["audience_user_ids"] = []
         kind = attrs["media_type"]
         if kind in (Story.IMAGE, Story.VIDEO) and not attrs.get("file") and not attrs.get("file_key"):
             raise serializers.ValidationError({"file": "Choose a photo or video."})
+        if kind == Story.AUDIO and not attrs.get("file"):
+            raise serializers.ValidationError({"file": "Record or choose an audio clip."})
         if kind == Story.TEXT and not attrs.get("text", "").strip():
             raise serializers.ValidationError({"text": "Write something for your story."})
         return attrs

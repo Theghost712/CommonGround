@@ -12,11 +12,21 @@ def default_expiry():
 
 
 class Story(models.Model):
-    IMAGE, VIDEO, TEXT = "image", "video", "text"
-    MEDIA_TYPES = [(IMAGE, "Photo"), (VIDEO, "Video"), (TEXT, "Text")]
+    IMAGE, VIDEO, TEXT, AUDIO = "image", "video", "text", "audio"
+    MEDIA_TYPES = [(IMAGE, "Photo"), (VIDEO, "Video"), (TEXT, "Text"), (AUDIO, "Audio")]
+    # "followers" = My contacts (everyone who follows the author; WhatsApp's default).
     FOLLOWERS, CLOSE_FRIENDS = "followers", "close_friends"
-    AUDIENCES = [(FOLLOWERS, "Followers"), (CLOSE_FRIENDS, "Close friends")]
-    BACKGROUNDS = ["violet", "sunset", "ocean", "forest", "night", "rose"]
+    EXCEPT, ONLY = "except", "only"  # EXCEPT hides from the listed people; ONLY shows to just them.
+    AUDIENCES = [
+        (FOLLOWERS, "My contacts"),
+        (CLOSE_FRIENDS, "Close friends"),
+        (EXCEPT, "My contacts except"),
+        (ONLY, "Only share with"),
+    ]
+    BACKGROUNDS = ["violet", "sunset", "ocean", "forest", "night", "rose",
+                   "sun", "mint", "plum", "sand", "navy", "coral"]
+    # Text fonts: built-in faces only, so every device can draw them.
+    FONTS = ["sans", "serif", "script", "mono", "bold"]
 
     author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="stories")
     media_type = models.CharField(max_length=5, choices=MEDIA_TYPES)
@@ -24,13 +34,18 @@ class Story(models.Model):
     thumbnail = models.FileField(upload_to="stories/thumbs/%Y/%m/%d/", blank=True)
     text = models.CharField(max_length=500, blank=True)
     background = models.CharField(max_length=12, default="violet")
+    font = models.CharField(max_length=8, default="sans", blank=True)
     alt_text = models.CharField(max_length=300, blank=True)
+    # Track name for a music status, or "Voice status" for a recording.
+    title = models.CharField(max_length=120, blank=True)
     duration_ms = models.PositiveIntegerField(default=5000)
     # Server-side video conversion (apps/common/video.py).
     processing = models.CharField(max_length=8, blank=True, default="", db_index=True)
     processing_started_at = models.DateTimeField(null=True, blank=True)
     processing_attempts = models.PositiveSmallIntegerField(default=0)
     audience = models.CharField(max_length=13, choices=AUDIENCES, default=FOLLOWERS)
+    # Whether people who can see this status may reshare it (WhatsApp "Allow sharing").
+    allow_reshare = models.BooleanField(default=True)
     view_count = models.PositiveIntegerField(default=0)  # denormalised so the author's view counter never needs COUNT(*)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(default=default_expiry, db_index=True)
@@ -48,6 +63,28 @@ class Story(models.Model):
         for field in (self.media, self.thumbnail):
             if field:
                 field.delete(save=False)
+
+
+class StoryReaction(models.Model):
+    """One emoji reaction per person per status (WhatsApp's status reactions)."""
+
+    story = models.ForeignKey(Story, on_delete=models.CASCADE, related_name="reactions")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="story_reactions")
+    emoji = models.CharField(max_length=8)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["story", "user"], name="unique_story_reaction")]
+
+
+class StoryAudienceMember(models.Model):
+    """People named in a story's audience: excluded people for EXCEPT, included people for ONLY."""
+
+    story = models.ForeignKey(Story, on_delete=models.CASCADE, related_name="audience_members")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="story_audience_entries")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["story", "user"], name="unique_story_audience_member")]
 
 
 class StoryView(models.Model):
@@ -106,3 +143,11 @@ class StoryHighlightItem(models.Model):
     class Meta:
         ordering = ["added_at", "id"]
         constraints = [models.UniqueConstraint(fields=["highlight", "story"], name="story_once_per_highlight")]
+
+
+class StoryPreference(models.Model):
+    """Per-user defaults from the Status privacy screen."""
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="story_preference")
+    allow_reshare = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
