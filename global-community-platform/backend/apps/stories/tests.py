@@ -10,7 +10,6 @@ from django.core.management import call_command
 from django.test import override_settings
 from django.utils import timezone
 from PIL import Image
-from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from apps.messaging.models import Message

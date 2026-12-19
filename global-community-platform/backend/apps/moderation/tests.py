@@ -106,7 +106,6 @@ class DecisionTests(ModerationTestBase):
         session.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
         from unittest import mock
 
-        from rest_framework_simplejwt.utils import aware_utcnow
 
         self.report(self.reporter, target_type="user", target_id=self.author.pk, reason="harassment")
         staff = client_for(self.staff)

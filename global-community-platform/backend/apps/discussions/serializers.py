@@ -2,7 +2,7 @@ import bleach
 from rest_framework import serializers
 from django.urls import reverse
 from apps.communities.models import Community, CommunityMembership
-from .models import Comment, Discussion, DiscussionAttachment, DiscussionReaction
+from .models import Comment, Discussion, DiscussionAttachment
 
 ALLOWED_HTML_TAGS = set(bleach.sanitizer.ALLOWED_TAGS).union({
     "p", "br", "h1", "h2", "h3", "ul", "ol", "li", "strong", "em",
@@ -40,7 +40,6 @@ class DiscussionAttachmentSerializer(serializers.ModelSerializer):
         from .images import image_url
 
         return image_url(obj, "thumb")
-        read_only_fields = fields
 
     def get_url(self, obj):
         request = self.context.get("request")

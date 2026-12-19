@@ -11,7 +11,6 @@ from rest_framework.views import APIView
 
 import uuid
 
-from django.core.files.base import ContentFile
 
 from apps.common import video as video_processing
 from apps.common.media import MediaRejected, check_video, process_image, ranged_file_response

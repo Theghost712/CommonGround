@@ -65,7 +65,7 @@ class VideoConversionTests(APITestCase):
     def test_video_post_is_converted_to_small_h264_mp4_without_metadata(self):
         original = make_video(size="640x360")
         upload = SimpleUploadedFile("clip.mov", original, content_type="video/quicktime")
-        response = self.post_video(upload)
+        self.post_video(upload)
         from apps.discussions.models import DiscussionAttachment
 
         attachment = DiscussionAttachment.objects.get()
@@ -105,7 +105,7 @@ class VideoConversionTests(APITestCase):
         # Passes the signature check (MP4 header) but ffmpeg can't decode it.
         fake = b"\x00\x00\x00\x18ftypmp42" + os.urandom(4096)
         upload = SimpleUploadedFile("clip.mp4", fake, content_type="video/mp4")
-        response = self.post_video(upload)
+        self.post_video(upload)
         from apps.discussions.models import DiscussionAttachment
 
         attachment = DiscussionAttachment.objects.get()
