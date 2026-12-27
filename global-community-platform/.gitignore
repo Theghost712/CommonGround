@@ -13,3 +13,6 @@ dist/
 
 # Development emails (EMAIL_BACKEND filebased)
 backend/sent_emails/
+
+# Local OAuth credentials and tokens (never commit these)
+**/.secrets/
