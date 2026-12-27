@@ -341,7 +341,15 @@ SERVER_EMAIL = DEFAULT_FROM_EMAIL
 # so you can open the links. Production uses SMTP (set EMAIL_HOST etc.).
 EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND",
-    "django.core.mail.backends.filebased.EmailBackend" if DEBUG else "django.core.mail.backends.smtp.EmailBackend",
+    (
+        "apps.common.email_backends.GmailAPIEmailBackend"
+        if os.getenv("GMAIL_CLIENT_ID", "").strip()
+        else (
+            "django.core.mail.backends.filebased.EmailBackend"
+            if DEBUG
+            else "django.core.mail.backends.smtp.EmailBackend"
+        )
+    ),
 )
 EMAIL_FILE_PATH = os.getenv("EMAIL_FILE_PATH", str(BASE_DIR / "sent_emails"))
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
@@ -464,7 +472,16 @@ if DJANGO_ENV == "production":
         raise ImproperlyConfigured("DJANGO_ENV=production requires DJANGO_DEBUG=False")
     if not os.getenv("FRONTEND_URL", "").startswith("https://"):
         raise ImproperlyConfigured("DJANGO_ENV=production requires FRONTEND_URL=https://… (used in email links)")
-    if EMAIL_BACKEND.endswith("smtp.EmailBackend") and not EMAIL_HOST:
+    if EMAIL_BACKEND == "apps.common.email_backends.GmailAPIEmailBackend":
+        missing_gmail = [
+            name for name in ("GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN")
+            if not os.getenv(name, "").strip()
+        ]
+        if missing_gmail:
+            raise ImproperlyConfigured(
+                "Gmail API email backend requires: " + ", ".join(missing_gmail)
+            )
+    elif EMAIL_BACKEND.endswith("smtp.EmailBackend") and not EMAIL_HOST:
         raise ImproperlyConfigured("DJANGO_ENV=production requires EMAIL_HOST (or another EMAIL_BACKEND) to send account emails")
 
 if DJANGO_ENV == "production":
