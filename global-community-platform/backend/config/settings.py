@@ -70,7 +70,7 @@ def env_list(name, default=""):
 
 ALLOWED_HOSTS = env_list(
     "DJANGO_ALLOWED_HOSTS",
-    "127.0.0.1,localhost",
+    "127.0.0.1,localhost,192.168.100.26,192.168.100.6",
 )
 
 INSTALLED_APPS = [
@@ -172,13 +172,15 @@ S3_BUCKET = os.getenv("S3_BUCKET", "")
 # Supabase Storage through its REST API, using the server key the Supabase integration
 # provides (Vercel Marketplace): no separate S3 keys needed.
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY", "").strip()
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+SUPABASE_STORAGE_KEY = SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY
 SUPABASE_STORAGE_BUCKET = os.getenv("SUPABASE_STORAGE_BUCKET", "").strip()
 SUPABASE_URL_EXPIRE = int(os.getenv("SUPABASE_URL_EXPIRE", "3600"))
 USE_S3 = bool(S3_BUCKET and os.getenv("S3_ACCESS_KEY_ID", "").strip())
 # Largest video for direct-to-storage uploads (Supabase's free plan caps files at 50 MB).
 DIRECT_UPLOAD_MAX_VIDEO_MB = int(os.getenv("DIRECT_UPLOAD_MAX_VIDEO_MB", "50"))
-USE_SUPABASE_STORAGE = bool(not USE_S3 and SUPABASE_STORAGE_BUCKET and SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY)
+USE_SUPABASE_STORAGE = bool(not USE_S3 and SUPABASE_STORAGE_BUCKET and SUPABASE_URL and SUPABASE_STORAGE_KEY)
 if USE_SUPABASE_STORAGE:
     STORAGES = {
         "default": {"BACKEND": "apps.common.supabase_storage.SupabaseStorage"},

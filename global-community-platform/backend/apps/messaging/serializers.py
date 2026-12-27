@@ -70,6 +70,7 @@ class MessageSerializer(serializers.ModelSerializer):
     shared_event = serializers.SerializerMethodField()
     poll = serializers.SerializerMethodField()
     preview = serializers.CharField(read_only=True)
+    status = serializers.SerializerMethodField()
 
     class Meta:
         model = Message
@@ -78,10 +79,14 @@ class MessageSerializer(serializers.ModelSerializer):
             "kind", "body", "preview", "media_url", "thumb_url", "width", "height", "duration_ms", "processing",
             "file_name", "latitude", "longitude", "shared_event", "poll",
             "view_once", "opened_by", "shared_post", "expires_at",
-            "encrypted", "ciphertext", "key_epoch",
+            "encrypted", "ciphertext", "key_epoch", "status",
             "created_at", "edited_at", "is_edited", "is_deleted", "read_by", "read_count",
         ]
         read_only_fields = fields
+
+    def get_status(self, obj):
+        # The mobile client requires a non-null status ("sent", "delivered" or "read").
+        return "sent"
 
     def get_media_url(self, obj):
         from .media import media_url
@@ -155,12 +160,13 @@ class ConversationSerializer(serializers.ModelSerializer):
     unread_count = serializers.SerializerMethodField()
     display_title = serializers.SerializerMethodField()
     other_user = serializers.SerializerMethodField()
+    can_post = serializers.SerializerMethodField()
 
     class Meta:
         model = Conversation
         fields = [
             "id", "conversation_type", "title", "display_title", "created_by", "disappear_seconds",
-            "members", "other_user", "last_message", "unread_count", "created_at", "updated_at",
+            "members", "other_user", "last_message", "unread_count", "can_post", "created_at", "updated_at",
         ]
         read_only_fields = fields
 
@@ -197,6 +203,11 @@ class ConversationSerializer(serializers.ModelSerializer):
             if other:
                 return other.user.get_full_name().strip() or other.user.username
         return obj.title or "Direct conversation"
+
+    def get_can_post(self, obj):
+        # The mobile client treats a missing can_post as false (read-only).
+        # Regular chats have no posting restriction on this backend.
+        return True
 
     def get_other_user(self, obj):
         if obj.conversation_type != Conversation.DIRECT:

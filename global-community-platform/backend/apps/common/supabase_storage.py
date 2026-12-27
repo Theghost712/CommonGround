@@ -24,7 +24,7 @@ class SupabaseStorageError(Exception):
 class SupabaseStorage(Storage):
     def __init__(self, url=None, key=None, bucket=None, expires=None, timeout=60):
         self.base = (url or settings.SUPABASE_URL).rstrip("/") + "/storage/v1"
-        self.key = key or settings.SUPABASE_SERVICE_ROLE_KEY
+        self.key = key or settings.SUPABASE_STORAGE_KEY
         self.bucket = bucket or settings.SUPABASE_STORAGE_BUCKET
         self.expires = int(expires or settings.SUPABASE_URL_EXPIRE)
         self.timeout = timeout
@@ -36,8 +36,10 @@ class SupabaseStorage(Storage):
     def _request(self, method, path, body=None, headers=None):
         """Return (status, headers, body bytes). 4xx/5xx raise unless 404/400 on reads."""
         request = urllib.request.Request(self.base + path, data=body, method=method)
-        request.add_header("Authorization", f"Bearer {self.key}")
         request.add_header("apikey", self.key)
+        # New Supabase API keys are not JWTs; send them only as apikey.
+        if not self.key.startswith(("sb_secret_", "sb_publishable_")):
+            request.add_header("Authorization", f"Bearer {self.key}")
         for header, value in (headers or {}).items():
             request.add_header(header, value)
         try:

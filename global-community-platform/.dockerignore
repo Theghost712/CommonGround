@@ -9,4 +9,3 @@ backend/staticfiles
 backend/sent_emails
 backend/*.log
 .vercel
-*.png
