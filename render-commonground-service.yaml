@@ -1,0 +1,19 @@
+previews:
+  generation: off
+
+services:
+  - type: web
+    name: CommonGround
+    runtime: docker
+    region: oregon
+    plan: free
+    rootDir: global-community-platform
+    dockerfilePath: Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health/
+    autoDeployTrigger: commit
+    numInstances: 1
+    buildFilter:
+      paths:
+        - global-community-platform
+      ignoredPaths: []
